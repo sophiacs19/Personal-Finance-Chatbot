@@ -8,6 +8,15 @@ const quickPrompts = [
   'what are my top categories?',
 ];
 
+async function readApiResponse(responsePromise) {
+  const response = await responsePromise;
+  const data = await response.json();
+  if (!response.ok) {
+    throw new Error(data.error || 'Request failed.');
+  }
+  return data;
+}
+
 const styles = {
   page: {
     minHeight: '100vh',
@@ -90,18 +99,85 @@ const styles = {
 
 function App() {
   const [messages, setMessages] = useState([
-    { role: 'assistant', text: 'Ask where your money went or how to save $300 this month.' },
+    { role: 'assistant', text: 'Connect your bank account, then ask about your recent spending.' },
   ]);
   const [input, setInput] = useState('');
-  const [summary, setSummary] = useState({ totalSpent: 0, transactionCount: 0, categories: [] });
+  const [summary, setSummary] = useState({
+    connected: false,
+    totalSpent: 0,
+    transactionCount: 0,
+    categories: [],
+  });
   const [loading, setLoading] = useState(false);
+  const [linkToken, setLinkToken] = useState(null);
+  const [connecting, setConnecting] = useState(false);
+  const [apiError, setApiError] = useState('');
 
   useEffect(() => {
-    fetch('/api/summary')
-      .then((res) => res.json())
-      .then((data) => setSummary(data))
-      .catch(() => setSummary({ totalSpent: 0, transactionCount: 0, categories: [] }));
+    let cancelled = false;
+    readApiResponse(fetch('/api/summary'))
+      .then((data) => {
+        if (!cancelled) setSummary(data);
+      })
+      .catch((error) => {
+        if (!cancelled) setApiError(error.message);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
+
+  useEffect(() => {
+    if (!linkToken) return undefined;
+    if (!window.Plaid) {
+      setApiError('Plaid Link could not be loaded. Check your network connection and try again.');
+      setConnecting(false);
+      setLinkToken(null);
+      return undefined;
+    }
+
+    const handler = window.Plaid.create({
+      token: linkToken,
+      onSuccess: async (publicToken) => {
+        setConnecting(true);
+        setApiError('');
+        try {
+          await readApiResponse(await fetch('/api/plaid/exchange', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ public_token: publicToken }),
+          }));
+          const data = await readApiResponse(fetch('/api/summary'));
+          setSummary(data);
+        } catch (error) {
+          setApiError(error.message);
+        } finally {
+          setConnecting(false);
+          setLinkToken(null);
+        }
+      },
+      onExit: () => {
+        setConnecting(false);
+        setLinkToken(null);
+      },
+    });
+    handler.open();
+
+    return () => handler.destroy();
+  }, [linkToken]);
+
+  const connectBank = async () => {
+    setConnecting(true);
+    setApiError('');
+    try {
+      const data = await readApiResponse(await fetch('/api/plaid/link-token', { method: 'POST' }));
+      setLinkToken(data.link_token);
+    } catch (error) {
+      setApiError(error.message);
+      setConnecting(false);
+    }
+  };
 
   const submitQuestion = async (event) => {
     event.preventDefault();
@@ -113,15 +189,14 @@ function App() {
     setLoading(true);
 
     try {
-      const response = await fetch('/api/chat', {
+      const data = await readApiResponse(await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question }),
-      });
-      const data = await response.json();
+      }));
       setMessages((current) => [...current, { role: 'assistant', text: data.answer }]);
-    } catch {
-      setMessages((current) => [...current, { role: 'assistant', text: 'Request failed. Try again.' }]);
+    } catch (error) {
+      setMessages((current) => [...current, { role: 'assistant', text: error.message }]);
     } finally {
       setLoading(false);
     }
@@ -132,10 +207,18 @@ function App() {
       <div style={styles.shell}>
         <div style={styles.card}>
           <h1 style={{ margin: 0 }}>Personal Finance Chatbot</h1>
-          <p style={{ margin: '8px 0 0', color: '#94a3b8' }}>Minimal demo with fewer files and no external integrations.</p>
+          <p style={{ margin: '8px 0 0', color: '#94a3b8' }}>
+            {summary.connected ? 'Last 30 days of Plaid transactions' : 'Connect a bank to analyze your spending.'}
+          </p>
+          <div style={styles.row}>
+            <button type="button" style={styles.promptBtn} onClick={connectBank} disabled={connecting}>
+              {connecting ? 'Connecting...' : summary.connected ? 'Reconnect bank account' : 'Connect bank account'}
+            </button>
+          </div>
+          {apiError ? <p role="alert" style={{ color: '#fca5a5' }}>{apiError}</p> : null}
           <div style={styles.row}>
             <span>Monthly spend</span>
-            <strong>${summary.totalSpent.toFixed(2)}</strong>
+            <strong>${Number(summary.totalSpent).toFixed(2)}</strong>
           </div>
           <div style={styles.row}>
             <span>Transactions</span>
@@ -172,8 +255,9 @@ function App() {
               onChange={(event) => setInput(event.target.value)}
               placeholder="Ask your question"
               style={styles.input}
+              disabled={!summary.connected || loading}
             />
-            <button type="submit" style={styles.send} disabled={loading}>Send</button>
+            <button type="submit" style={styles.send} disabled={!summary.connected || loading}>Send</button>
           </form>
         </div>
       </div>
