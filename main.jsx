@@ -9,13 +9,21 @@ const quickPrompts = [
 ];
 
 async function readApiResponse(responsePromise) {
-  const response = await responsePromise;
-  const data = await response.json();
+  let response;
+  let data;
+  try {
+    response = await responsePromise;
+    data = await response.json();
+  } catch {
+    throw new Error('Could not reach the server. Is the API running (npm run server)?');
+  }
   if (!response.ok) {
     throw new Error(data.error || 'Request failed.');
   }
   return data;
 }
+
+const formatMoney = (value) => `$${Number(value || 0).toFixed(2)}`;
 
 const styles = {
   page: {
@@ -63,6 +71,7 @@ const styles = {
     borderRadius: '10px',
     marginBottom: '8px',
     lineHeight: 1.4,
+    whiteSpace: 'pre-wrap',
   },
   user: {
     background: '#1d4ed8',
@@ -143,7 +152,7 @@ function App() {
         setConnecting(true);
         setApiError('');
         try {
-          await readApiResponse(await fetch('/api/plaid/exchange', {
+          await readApiResponse(fetch('/api/plaid/exchange', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ public_token: publicToken }),
@@ -171,7 +180,7 @@ function App() {
     setConnecting(true);
     setApiError('');
     try {
-      const data = await readApiResponse(await fetch('/api/plaid/link-token', { method: 'POST' }));
+      const data = await readApiResponse(fetch('/api/plaid/link-token', { method: 'POST' }));
       setLinkToken(data.link_token);
     } catch (error) {
       setApiError(error.message);
@@ -179,27 +188,35 @@ function App() {
     }
   };
 
-  const submitQuestion = async (event) => {
-    event.preventDefault();
-    const question = input.trim();
-    if (!question || loading) return;
+  const askQuestion = async (rawQuestion) => {
+    const question = rawQuestion.trim();
+    if (!question || loading || !summary.connected) return;
 
+    const history = messages
+      .slice(1)
+      .filter((message) => !message.error)
+      .map(({ role, text }) => ({ role, text }));
     setMessages((current) => [...current, { role: 'user', text: question }]);
     setInput('');
     setLoading(true);
 
     try {
-      const data = await readApiResponse(await fetch('/api/chat', {
+      const data = await readApiResponse(fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ question }),
+        body: JSON.stringify({ question, history }),
       }));
       setMessages((current) => [...current, { role: 'assistant', text: data.answer }]);
     } catch (error) {
-      setMessages((current) => [...current, { role: 'assistant', text: error.message }]);
+      setMessages((current) => [...current, { role: 'assistant', text: error.message, error: true }]);
     } finally {
       setLoading(false);
     }
+  };
+
+  const submitQuestion = (event) => {
+    event.preventDefault();
+    askQuestion(input);
   };
 
   return (
@@ -217,19 +234,35 @@ function App() {
           </div>
           {apiError ? <p role="alert" style={{ color: '#fca5a5' }}>{apiError}</p> : null}
           <div style={styles.row}>
-            <span>Monthly spend</span>
-            <strong>${Number(summary.totalSpent).toFixed(2)}</strong>
+            <span>Spent this month</span>
+            <strong>{formatMoney(summary.monthToDate?.totalSpent)}</strong>
           </div>
           <div style={styles.row}>
-            <span>Transactions</span>
+            <span>Spent in last 30 days</span>
+            <strong>{formatMoney(summary.totalSpent)}</strong>
+          </div>
+          <div style={styles.row}>
+            <span>Transactions (last 30 days)</span>
             <strong>{summary.transactionCount}</strong>
           </div>
+          {summary.categories?.length ? (
+            <div style={{ marginTop: '12px' }}>
+              <div style={{ color: '#94a3b8', fontSize: '0.9em' }}>Top categories (last 30 days)</div>
+              {summary.categories.slice(0, 5).map((category) => (
+                <div key={category.name} style={styles.row}>
+                  <span>{category.name}</span>
+                  <span>{formatMoney(category.total)}</span>
+                </div>
+              ))}
+            </div>
+          ) : null}
         </div>
 
         <div style={styles.card}>
           <div style={styles.promptWrap}>
             {quickPrompts.map((prompt) => (
-              <button key={prompt} type="button" style={styles.promptBtn} onClick={() => setInput(prompt)}>
+              <button key={prompt} type="button" style={styles.promptBtn} onClick={() => askQuestion(prompt)}
+                disabled={!summary.connected || loading}>
                 {prompt}
               </button>
             ))}

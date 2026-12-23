@@ -7,14 +7,18 @@ A full-stack personal finance chatbot that uses Plaid transactions and Gemini to
 
 ## Stack
 
-- React frontend
+- React frontend (Vite 6, works on Node 18+)
 - Express API
 - Plaid Link and Transactions API
-- Gemini 2.5 Flash
+- PostgreSQL (stores the Plaid access token, sync cursor and transactions)
+- Gemini (`gemini-3.5-flash-lite` by default; override with `GEMINI_MODEL`)
 
 ## Quick start
 
-1. Copy `.env.example` to `.env` and set `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, and `GEMINI_API_KEY`.
+1. Copy `.env.example` to `.env` and set `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, `GEMINI_API_KEY`, and `DATABASE_URL`.
+   - Create the database once (for example `createdb personal_finance`). Tables are created automatically on server start.
+   - If PostgreSQL isn't reachable, the server logs a warning and keeps data in memory instead.
+   - In the Plaid sandbox, log in to any test bank with `user_transactions_dynamic` / `pass_good` for realistic transactions (or `user_good` / `pass_good`).
 2. Install dependencies:
    ```bash
    npm install
@@ -30,5 +34,5 @@ A full-stack personal finance chatbot that uses Plaid transactions and Gemini to
 ## Notes
 
 - Plaid client credentials and the Gemini API key are only used by the Express backend; do not expose them in frontend code.
-- Plaid access tokens and transaction sync data are held in server memory, so restart requires reconnecting the bank. Use persistent, encrypted, per-user storage before deploying for multiple users.
-- Spending totals and categories cover the last 30 days. Plaid Link currently requests US accounts and the Transactions product.
+- With PostgreSQL connected, the linked bank survives server restarts. This is a single-user app; add per-user storage and encrypt access tokens before deploying for multiple users.
+- Spending excludes income, pending transactions, transfers between your own accounts, and credit card payments. The chatbot sees month-to-date, previous-month, and last-30-days totals. Plaid Link requests US accounts and the Transactions product.
